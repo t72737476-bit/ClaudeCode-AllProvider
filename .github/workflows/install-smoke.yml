@@ -93,7 +93,11 @@ jobs:
         test -x "$PREFIX/bin/claude-core"
         test -x "$PREFIX/bin/claude.glibc"
         "$PREFIX/bin/claude" --version | grep -qx "2.1.202 (Claude Code fixture)"
-        "$PREFIX/bin/claude" --help | grep -q "claude fixture help"
+        if ! "$PREFIX/bin/claude" --help | grep -q "claude fixture help"; then
+          echo "=== server.log ==="
+          cat "$HOME/.claude-proxy/server.log" || true
+          exit 1
+        fi
         "$PREFIX/bin/claude-core" --version | grep -qx "2.1.202 (Claude Code fixture)"
         test -f "$HOME/.claude-proxy/server/pocketclaude/main.py"
         test -x "$HOME/.claude-proxy/venv/bin/python"

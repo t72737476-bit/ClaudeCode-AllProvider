@@ -60,7 +60,7 @@ if [ "$need_setup" -eq 1 ]; then
 fi
 
 # ---------- start proxy server (single instance, self-healing) ----------
-PORT=$(POCKETCLAUDE_HOME="$HOME_DIR" "$PYTHON" -c "from pocketclaude.config import load_config; print(load_config().get('port', 8082))" 2>/dev/null || echo 8082)
+PORT=$(PYTHONPATH="$SERVER_DIR" POCKETCLAUDE_HOME="$HOME_DIR" "$PYTHON" -c "from pocketclaude.config import load_config; print(load_config().get('port', 8082))" 2>/dev/null || echo 8082)
 BASE_URL="http://127.0.0.1:$PORT"
 
 server_healthy() {
@@ -104,7 +104,7 @@ fi
 # ---------- point Claude Code at the local proxy ----------
 export ANTHROPIC_BASE_URL="$BASE_URL"
 export CLAUDE_CODE_PROXY_RESOLVES_HOSTS=1
-PROXY_TOKEN=$(POCKETCLAUDE_HOME="$HOME_DIR" "$PYTHON" -c "
+PROXY_TOKEN=$(PYTHONPATH="$SERVER_DIR" POCKETCLAUDE_HOME="$HOME_DIR" "$PYTHON" -c "
 from pocketclaude.config import load_config
 from pocketclaude.secrets import decrypt
 print(decrypt(load_config().get('proxy_auth_token', '')))" 2>/dev/null || true)
