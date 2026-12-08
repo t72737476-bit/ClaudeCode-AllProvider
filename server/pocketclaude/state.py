@@ -48,15 +48,20 @@ class HealthManager:
                 continue
             if not pcfg.get("enabled", True):
                 continue
-            self.health[pid] = await probe_provider(pcfg)
+            self.health[pid] = await self._with_last_result(pcfg, pid)
 
     async def probe_one(self, pid: str) -> dict[str, Any]:
         cfg = load_config()
         pcfg = (cfg.get("providers") or {}).get(pid)
         if not pcfg:
             return {"ok": False, "error": "unknown provider"}
-        result = await probe_provider(pcfg)
+        result = await self._with_last_result(pcfg, pid)
         self.health[pid] = result
+        return result
+
+    async def _with_last_result(self, pcfg: dict[str, Any], pid: str) -> dict[str, Any]:
+        result = await probe_provider(pcfg)
+        result["last_result"] = result.get("ok", False)
         return result
 
 

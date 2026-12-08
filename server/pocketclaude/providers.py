@@ -56,12 +56,15 @@ async def probe_provider(pcfg: dict[str, Any]) -> dict[str, Any]:
         result["error"] = "base url not set"
         return result
     keys = provider_keys(pcfg)
-    headers = {}
-    if keys and keys[0]["raw"]:
-        headers["Authorization"] = f"Bearer {keys[0]['raw']}"
+    api_key = keys[0]["raw"] if keys else ""
     started = time.time()
     try:
         async with httpx.AsyncClient(timeout=10) as client:
+            if pcfg.get("api_format") == "anthropic":
+                return await _probe_anthropic(client, base, api_key, pcfg, result, started)
+            headers = {}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
             resp = await client.get(f"{base}/models", headers=headers)
         result["latency_ms"] = int((time.time() - started) * 1000)
         if resp.status_code == 200:
@@ -77,14 +80,55 @@ async def probe_provider(pcfg: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+async def _probe_anthropic(
+    client: httpx.AsyncClient,
+    base: str,
+    api_key: str,
+    pcfg: dict[str, Any],
+    result: dict[str, Any],
+    started: float,
+) -> dict[str, Any]:
+    from .runner import _anthropic_headers, _anthropic_url
+
+    headers = _anthropic_headers(api_key or None)
+    models_url = base + "/models" if base.endswith("/v1") else base + "/v1/models"
+    resp = await client.get(models_url, headers=headers)
+    result["latency_ms"] = int((time.time() - started) * 1000)
+    if resp.status_code == 200:
+        data = resp.json()
+        result["ok"] = True
+        result["models"] = [m.get("id", "") for m in (data.get("data") or []) if m.get("id")]
+        return result
+    if resp.status_code in (401, 403):
+        result["error"] = f"HTTP {resp.status_code}"
+        return result
+    model_ids = pcfg.get("model_ids") or []
+    probe_model = model_ids[0] if model_ids else "claude-3-5-haiku-20241022"
+    body = {"model": probe_model, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}
+    resp = await client.post(_anthropic_url(base), json=body, headers=headers)
+    result["latency_ms"] = int((time.time() - started) * 1000)
+    if resp.status_code == 200:
+        result["ok"] = True
+        result["models"] = list(model_ids)
+        return result
+    if resp.status_code in (400, 404, 405, 422):
+        result["ok"] = True
+        result["error"] = f"reachable, endpoint rejected probe (HTTP {resp.status_code})"
+        result["models"] = list(model_ids)
+        return result
+    result["error"] = f"HTTP {resp.status_code}"
+    return result
+
+
 def catalog_for(cfg: dict[str, Any], health: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
-    """Model catalog per provider: configured IDs + discovered models."""
+    """Model catalog per ready provider: configured IDs + discovered models."""
     catalog: dict[str, list[str]] = {}
     for pid, pcfg in cfg.get("providers", {}).items():
-        if not pcfg.get("enabled", True):
+        ok, _reason = readiness(pcfg, (health or {}).get(pid))
+        if not ok:
             continue
         ids = list(dict.fromkeys(pcfg.get("model_ids") or []))
-        discovered = (health.get(pid) or {}).get("models") or []
+        discovered = ((health or {}).get(pid) or {}).get("models") or []
         ids = list(dict.fromkeys(ids + discovered))
         if ids:
             catalog[pid] = ids
