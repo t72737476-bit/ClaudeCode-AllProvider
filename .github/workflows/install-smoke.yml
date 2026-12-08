@@ -41,6 +41,8 @@ jobs:
         glibc
         glibc-runner
         tar
+        python
+        python-pip
       commands: |
         set -Eeuo pipefail
 
@@ -82,6 +84,8 @@ jobs:
 
         CLAUDE_TERMUX_URL="file://$archive" \
         CLAUDE_TERMUX_CHECKSUM_URL="file://$archive.sha256" \
+        POCKETCLAUDE_REPO="${{ github.event.pull_request.head.repo.full_name || github.repository }}" \
+        POCKETCLAUDE_BRANCH="${{ github.event.pull_request.head.ref || github.ref_name }}" \
           bash ./install.sh
 
         test -x "$PREFIX/bin/claude"
@@ -90,3 +94,5 @@ jobs:
         "$PREFIX/bin/claude" --version | grep -qx "2.1.202 (Claude Code fixture)"
         "$PREFIX/bin/claude" --help | grep -q "claude fixture help"
         "$PREFIX/bin/claude-core" --version | grep -qx "2.1.202 (Claude Code fixture)"
+        test -f "$HOME/.claude-proxy/server/pocketclaude/main.py"
+        test -x "$HOME/.claude-proxy/venv/bin/python"
