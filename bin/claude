@@ -108,9 +108,10 @@ PROXY_TOKEN=$(PYTHONPATH="$SERVER_DIR" POCKETCLAUDE_HOME="$HOME_DIR" "$PYTHON" -
 from pocketclaude.config import load_config
 from pocketclaude.secrets import decrypt
 print(decrypt(load_config().get('proxy_auth_token', '')))" 2>/dev/null || true)
-if [ -n "$PROXY_TOKEN" ]; then
-  export ANTHROPIC_AUTH_TOKEN="$PROXY_TOKEN"
+if [ -z "$PROXY_TOKEN" ]; then
+  PROXY_TOKEN="pocketclaude"
 fi
+export ANTHROPIC_AUTH_TOKEN="$PROXY_TOKEN"
 
 log "Admin UI: $BASE_URL/admin"
 if [ "${POCKETCLAUDE_OPEN_ADMIN:-0}" = "1" ] && command -v termux-open-url >/dev/null 2>&1; then
