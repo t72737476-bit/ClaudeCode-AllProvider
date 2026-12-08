@@ -9,6 +9,7 @@ trigger fallback; after that, failures are passed through to the client.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
 
@@ -44,17 +45,39 @@ class UpstreamReply:
     payload: dict[str, Any] | None = None
 
 
+def _anthropic_url(base_url: str) -> str:
+    base = base_url.rstrip("/")
+    if base.endswith("/v1"):
+        return base + "/messages"
+    return base + "/v1/messages"
+
+
+def _anthropic_headers(api_key: str | None) -> dict[str, str]:
+    headers = {"Content-Type": "application/json", "anthropic-version": "2023-06-01"}
+    if api_key:
+        headers["x-api-key"] = api_key
+        headers["Authorization"] = f"Bearer {api_key}"
+    return headers
+
+
 async def _open_upstream(
     entry: ChainEntry,
     api_key: str | None,
     oai_body: dict[str, Any],
+    anthropic_body: dict[str, Any],
 ) -> httpx.Response:
-    url = entry.base_url.rstrip("/") + "/chat/completions"
+    if entry.api_format == "anthropic":
+        url = _anthropic_url(entry.base_url)
+        headers = _anthropic_headers(api_key)
+        payload = anthropic_body
+    else:
+        url = entry.base_url.rstrip("/") + "/chat/completions"
+        headers = _headers(api_key, entry.provider_id)
+        payload = oai_body
     return await httpx.AsyncClient(
         timeout=timeout(),
-        headers=_headers(api_key, entry.provider_id),
     ).send(
-        httpx.Request("POST", url, json=oai_body),
+        httpx.Request("POST", url, json=payload, headers=headers),
         stream=True,
     )
 
@@ -77,6 +100,8 @@ async def open_stream(cfg: dict[str, Any], body: dict[str, Any], health: dict[st
     for entry in chain:
         if entry.skipped:
             continue
+        oai_body["model"] = entry.model
+        anth_body = {**body, "model": entry.model, "stream": True}
         if breaker.is_open(entry.provider_id):
             events.add(f"skip {entry.provider_id}: circuit open ({breaker.remaining(entry.provider_id):.0f}s left)",
                        level="warn")
@@ -88,7 +113,7 @@ async def open_stream(cfg: dict[str, Any], body: dict[str, Any], health: dict[st
             for attempt in range(2):
                 result = AttemptResult(provider_id=entry.provider_id, model=entry.model, ok=False)
                 try:
-                    response = await _open_upstream(entry, api_key, oai_body)
+                    response = await _open_upstream(entry, api_key, oai_body, anth_body)
                 except (httpx.TimeoutException, httpx.TransportError) as exc:
                     result.kind = "timeout" if isinstance(exc, httpx.TimeoutException) else "network"
                     result.detail = f"{entry.provider_id}: {type(exc).__name__}: {exc}"
@@ -119,13 +144,16 @@ async def open_stream(cfg: dict[str, Any], body: dict[str, Any], health: dict[st
                     last_error = result
                     break
 
-                encoder = SseEncoder(target)
+                if entry.api_format == "anthropic":
+                    stream = _passthrough_stream(response, entry, result)
+                else:
+                    stream = _convert_stream(response, SseEncoder(target), entry, result)
                 reply = UpstreamReply(
                     provider_id=entry.provider_id,
                     model=entry.model,
                     status=200,
                     headers={"X-Proxy-Provider": f"{entry.provider_id}/{entry.model}"},
-                    stream=_convert_stream(response, encoder, entry, result),
+                    stream=stream,
                 )
                 events.add(f"serving via {entry.provider_id}/{entry.model}")
                 return reply, {}
@@ -144,6 +172,33 @@ def _entry_keys(cfg: dict[str, Any], provider_id: str) -> list[dict[str, Any]]:
         if item.get("status") != "invalid" and raw:
             entries.append({"raw": raw, "status": item.get("status", "untested")})
     return entries
+
+
+_RX_INPUT_TOKENS = re.compile(r'"input_tokens"\s*:\s*(\d+)')
+_RX_OUTPUT_TOKENS = re.compile(r'"output_tokens"\s*:\s*(\d+)')
+
+
+async def _passthrough_stream(
+    response: httpx.Response,
+    entry: ChainEntry,
+    result: AttemptResult,
+) -> AsyncIterator[bytes]:
+    input_tokens = 0
+    output_tokens = 0
+    try:
+        async for chunk in iter_stream_bytes(response):
+            text = chunk.decode("utf-8", errors="replace")
+            for match in _RX_INPUT_TOKENS.finditer(text):
+                input_tokens = max(input_tokens, int(match.group(1)))
+            for match in _RX_OUTPUT_TOKENS.finditer(text):
+                output_tokens = max(output_tokens, int(match.group(1)))
+            yield chunk
+    finally:
+        result.ok = True
+        result.input_tokens = input_tokens
+        result.output_tokens = output_tokens
+        record_attempt(result)
+        await response.aclose()
 
 
 async def _sleep_backoff(attempt: int) -> None:
@@ -203,6 +258,7 @@ async def run_non_stream(cfg: dict[str, Any], body: dict[str, Any], health: dict
     for entry in chain:
         if entry.skipped:
             continue
+        oai_body["model"] = entry.model
         if breaker.is_open(entry.provider_id):
             events.add(f"skip {entry.provider_id}: circuit open ({breaker.remaining(entry.provider_id):.0f}s left)",
                        level="warn")
@@ -212,9 +268,16 @@ async def run_non_stream(cfg: dict[str, Any], body: dict[str, Any], health: dict
             for attempt in range(2):
                 result = AttemptResult(provider_id=entry.provider_id, model=entry.model, ok=False)
                 try:
-                    url = entry.base_url.rstrip("/") + "/chat/completions"
+                    if entry.api_format == "anthropic":
+                        url = _anthropic_url(entry.base_url)
+                        payload = {**body, "model": entry.model, "stream": False}
+                        req_headers = _anthropic_headers(api_key)
+                    else:
+                        url = entry.base_url.rstrip("/") + "/chat/completions"
+                        payload = oai_body
+                        req_headers = _headers(api_key, entry.provider_id)
                     async with httpx.AsyncClient(timeout=timeout()) as client:
-                        response = await client.post(url, json=oai_body, headers=_headers(api_key, entry.provider_id))
+                        response = await client.post(url, json=payload, headers=req_headers)
                 except (httpx.TimeoutException, httpx.TransportError) as exc:
                     result.kind = "timeout" if isinstance(exc, httpx.TimeoutException) else "network"
                     result.detail = f"{entry.provider_id}: {type(exc).__name__}: {exc}"
@@ -253,11 +316,17 @@ async def run_non_stream(cfg: dict[str, Any], body: dict[str, Any], health: dict
                     record_attempt(result)
                     last_error = UpstreamError("server", detail=result.detail)
                     break
-                anthropic = openai_to_anthropic(payload, entry.model)
-                used = payload.get("usage") or {}
+                if entry.api_format == "anthropic":
+                    anthropic = payload
+                    used = payload.get("usage") or {}
+                    result.input_tokens = used.get("input_tokens", 0)
+                    result.output_tokens = used.get("output_tokens", 0)
+                else:
+                    anthropic = openai_to_anthropic(payload, entry.model)
+                    used = payload.get("usage") or {}
+                    result.input_tokens = used.get("prompt_tokens", 0)
+                    result.output_tokens = used.get("completion_tokens", 0)
                 result.ok = True
-                result.input_tokens = used.get("prompt_tokens", 0)
-                result.output_tokens = used.get("completion_tokens", 0)
                 record_attempt(result)
                 events.add(f"serving via {entry.provider_id}/{entry.model}")
                 headers = {"X-Proxy-Provider": f"{entry.provider_id}/{entry.model}"}

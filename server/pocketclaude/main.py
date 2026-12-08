@@ -80,12 +80,22 @@ async def logos(name: str):
     return JSONResponse(status_code=404, content={"detail": "not found"})
 
 
+@app.api_route("/api/hello", methods=["GET", "HEAD"])
+async def api_hello():
+    return JSONResponse(content={})
+
+
 @app.get("/{path:path}")
 async def web_static(path: str):
     base = web_dist().resolve()
     candidate = (base / path).resolve()
     if candidate.is_file() and str(candidate).startswith(str(base)):
         return FileResponse(candidate)
+    return JSONResponse(status_code=404, content={"detail": "not found"})
+
+
+@app.api_route("/{path:path}", methods=["POST", "PUT", "PATCH", "DELETE"])
+async def web_static_write(path: str):
     return JSONResponse(status_code=404, content={"detail": "not found"})
 
 

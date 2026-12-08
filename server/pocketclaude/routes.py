@@ -23,13 +23,13 @@ async def list_models(request: Request) -> dict[str, Any]:
     await require_proxy_auth(request)
     cfg = load_config()
     catalog = catalog_for(cfg, state.health)
+    ready = {f"{pid}/{model}" for pid, models in catalog.items() for model in models}
     data = []
-    for tier, model in (cfg.get("tiers") or {}).items():
-        if model:
-            data.append({"type": "model", "id": model, "display_name": f"{tier.title()} tier"})
-    default_model = cfg.get("model_default", "")
-    if default_model:
-        data.append({"type": "model", "id": default_model, "display_name": "Default"})
+    pinned = {(cfg.get("tiers") or {}).get(tier, "") for tier in ("fable", "opus", "sonnet", "haiku")}
+    pinned.add(cfg.get("model_default", ""))
+    for model in sorted(pinned - {""}):
+        if model in ready:
+            data.append({"type": "model", "id": model, "display_name": model})
     for pid, models in catalog.items():
         for model in models:
             data.append({"type": "model", "id": f"{pid}/{model}", "display_name": f"{pid}/{model}"})
