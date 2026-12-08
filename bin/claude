@@ -74,17 +74,22 @@ except Exception:
 PYEOF
 }
 
-if server_healthy; then
-  ok "PocketClaude server already running on $BASE_URL"
-else
-  if [ -f "$HOME_DIR/server.pid" ]; then
-    OLD_PID=$(cat "$HOME_DIR/server.pid" 2>/dev/null || true)
-    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
-      :
-    else
-      rm -f "$HOME_DIR/server.pid"
-    fi
-  fi
+server_version() {
+  "$PYTHON" - "$BASE_URL" <<'PYEOF' 2>/dev/null
+import json, sys, urllib.request
+try:
+    with urllib.request.urlopen(sys.argv[1] + "/healthz", timeout=2) as r:
+        print(json.load(r).get("version", ""))
+except Exception:
+    pass
+PYEOF
+}
+
+local_version() {
+  PYTHONPATH="$SERVER_DIR" POCKETCLAUDE_HOME="$HOME_DIR" "$PYTHON" -c "from pocketclaude import __version__; print(__version__)" 2>/dev/null || true
+}
+
+start_server() {
   log "Starting PocketClaude server on $BASE_URL"
   if command -v termux-wake-lock >/dev/null 2>&1; then
     termux-wake-lock 2>/dev/null || true
@@ -99,11 +104,56 @@ else
     sleep 1
   done
   ok "PocketClaude server is up"
+}
+
+RUNNING_VERSION=$(server_version)
+LOCAL_VERSION=$(local_version)
+if server_healthy && [ -n "$LOCAL_VERSION" ] && [ "$RUNNING_VERSION" != "$LOCAL_VERSION" ]; then
+  log "Upgrading server: ${RUNNING_VERSION:-unknown} -> $LOCAL_VERSION"
+  if [ -f "$HOME_DIR/server.pid" ]; then
+    OLD_PID=$(cat "$HOME_DIR/server.pid" 2>/dev/null || true)
+    [ -n "$OLD_PID" ] && kill "$OLD_PID" 2>/dev/null || true
+    rm -f "$HOME_DIR/server.pid"
+  fi
+  sleep 1
+fi
+
+if server_healthy; then
+  ok "PocketClaude server already running on $BASE_URL"
+else
+  start_server
 fi
 
 # ---------- point Claude Code at the local proxy ----------
 export ANTHROPIC_BASE_URL="$BASE_URL"
 export CLAUDE_CODE_PROXY_RESOLVES_HOSTS=1
+# Show PocketClaude models in Claude Code's /model picker.
+export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
+# Keep auxiliary traffic (fast-mode checks, WebFetch safety) away from Anthropic.
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+export DISABLE_TELEMETRY=1
+export DISABLE_ERROR_REPORTING=1
+
+# Map Claude Code's opus/sonnet/haiku tiers onto PocketClaude models.
+TIER_MAP=$(PYTHONPATH="$SERVER_DIR" POCKETCLAUDE_HOME="$HOME_DIR" "$PYTHON" - <<'PYEOF' 2>/dev/null
+from pocketclaude.config import load_config
+cfg = load_config()
+tiers = cfg.get("tiers") or {}
+default = cfg.get("model_default", "")
+for tier in ("opus", "sonnet", "haiku"):
+    print(tiers.get(tier) or default)
+PYEOF
+)
+OPUS_MODEL=$(printf '%s\n' "$TIER_MAP" | sed -n 1p)
+SONNET_MODEL=$(printf '%s\n' "$TIER_MAP" | sed -n 2p)
+HAIKU_MODEL=$(printf '%s\n' "$TIER_MAP" | sed -n 3p)
+if [ -n "$OPUS_MODEL" ]; then export ANTHROPIC_DEFAULT_OPUS_MODEL="$OPUS_MODEL"; fi
+if [ -n "$SONNET_MODEL" ]; then export ANTHROPIC_DEFAULT_SONNET_MODEL="$SONNET_MODEL"; fi
+if [ -n "$HAIKU_MODEL" ]; then
+  export ANTHROPIC_DEFAULT_HAIKU_MODEL="$HAIKU_MODEL"
+  export ANTHROPIC_SMALL_FAST_MODEL="$HAIKU_MODEL"
+fi
+
 PROXY_TOKEN=$(PYTHONPATH="$SERVER_DIR" POCKETCLAUDE_HOME="$HOME_DIR" "$PYTHON" -c "
 from pocketclaude.config import load_config
 from pocketclaude.secrets import decrypt
