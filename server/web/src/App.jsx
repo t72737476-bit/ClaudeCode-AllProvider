@@ -39,7 +39,7 @@ function LoginGate({ onDone }) {
         <input
           type="password"
           inputMode="text"
-          placeholder="Admin token (empty if auth disabled)"
+          placeholder="Admin token"
           value={value}
           onChange={(e) => setValue(e.target.value)}
           className="w-full rounded-lg border border-edge bg-surface px-4 py-3 text-sm outline-none focus:border-brand"
@@ -71,11 +71,11 @@ export default function App() {
       const qs = params.toString()
       window.history.replaceState({}, '', window.location.pathname + (qs ? `?${qs}` : ''))
     }
-    if (getToken()) {
-      api.getConfig().then(() => setAuthed(true)).catch(() => setToken('')).finally(() => setChecked(true))
-    } else {
-      setChecked(true)
-    }
+    api
+      .getStatus()
+      .then(() => setAuthed(true))
+      .catch(() => {})
+      .finally(() => setChecked(true))
   }, [])
 
   const health = useQuery({
