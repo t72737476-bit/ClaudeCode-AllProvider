@@ -19,14 +19,16 @@ if [[ -t 1 ]]; then
   GREEN="\033[32m"
   RED="\033[31m"
   CYAN="\033[36m"
+  YELLOW="\033[33m"
   DIM="\033[2m"
   RESET="\033[0m"
 else
-  BOLD="" GREEN="" RED="" CYAN="" DIM="" RESET=""
+  BOLD="" GREEN="" RED="" CYAN="" YELLOW="" DIM="" RESET=""
 fi
 
 info() { printf '%b\n' " ${CYAN}[..]${RESET} ${DIM}$*${RESET}"; }
 ok() { printf '%b\n' " ${GREEN}[OK]${RESET} $*"; }
+warn() { printf '%b\n' " ${YELLOW}[WARN]${RESET} $*" >&2; }
 die() { printf '%b\n' " ${RED}[ERR]${RESET} $*" >&2; exit 1; }
 
 show_help() {
@@ -184,9 +186,9 @@ install_pocketclaude_server() {
     return 1
   }
   local root
-  root="$(tar -tzf "$PC_ARCHIVE" | head -1 | tr -d '/')"
+  root="$(tar -tzf "$PC_ARCHIVE" | head -1 | cut -d/ -f1)"
   mkdir -p "$PC_HOME"
-  rm -rf "$PC_HOME/server" "$PC_HOME/bin"
+  rm -rf "${PC_HOME:?}/server" "${PC_HOME:?}/bin"
   tar -xzf "$PC_ARCHIVE" -C "$PC_HOME" --strip-components=1 "$root/server" "$root/bin"
   rm -f "$PC_ARCHIVE"
 
@@ -200,7 +202,8 @@ install_pocketclaude_server() {
   info "Creating Python environment at $PC_HOME/venv"
   python -m venv "$PC_HOME/venv" || { warn "Could not create venv."; return 1; }
   "$PC_HOME/venv/bin/pip" install --quiet -r "$PC_HOME/server/requirements.txt" || {
-    warn "Could not install server dependencies; run installer again later."
+    warn "Could not install server dependencies."
+    warn "Try: pkg install rust binutils -y, then re-run this installer."
     return 1
   }
   ok "PocketClaude server installed at $PC_HOME/server"

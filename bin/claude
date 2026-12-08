@@ -79,7 +79,11 @@ if server_healthy; then
 else
   if [ -f "$HOME_DIR/server.pid" ]; then
     OLD_PID=$(cat "$HOME_DIR/server.pid" 2>/dev/null || true)
-    [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null || rm -f "$HOME_DIR/server.pid"
+    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+      :
+    else
+      rm -f "$HOME_DIR/server.pid"
+    fi
   fi
   log "Starting PocketClaude server on $BASE_URL"
   if command -v termux-wake-lock >/dev/null 2>&1; then

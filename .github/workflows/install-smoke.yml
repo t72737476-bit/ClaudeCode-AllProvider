@@ -68,8 +68,13 @@ jobs:
         FIXTURE
         chmod 0755 "$payload/claude"
         printf 'fixture payload\n' >"$payload/claude.glibc"
+        cat >"$payload/claude-termux-update" <<'FIXTURE'
+        #!/usr/bin/env sh
+        echo "claude-termux-update fixture"
+        FIXTURE
+        chmod 0755 "$payload/claude-termux-update"
 
-        tar -czf "$archive" -C "$payload" claude claude.glibc
+        tar -czf "$archive" -C "$payload" claude claude.glibc claude-termux-update
         (
           cd "$(dirname "$archive")"
           sha256sum "$(basename "$archive")" >"$(basename "$archive").sha256"
@@ -80,6 +85,8 @@ jobs:
           bash ./install.sh
 
         test -x "$PREFIX/bin/claude"
+        test -x "$PREFIX/bin/claude-core"
         test -x "$PREFIX/bin/claude.glibc"
         "$PREFIX/bin/claude" --version | grep -qx "2.1.202 (Claude Code fixture)"
         "$PREFIX/bin/claude" --help | grep -q "claude fixture help"
+        "$PREFIX/bin/claude-core" --version | grep -qx "2.1.202 (Claude Code fixture)"
