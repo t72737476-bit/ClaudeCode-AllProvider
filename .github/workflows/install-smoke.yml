@@ -43,6 +43,7 @@ jobs:
         tar
         python
         python-pip
+        python-ensurepip-wheels
       commands: |
         set -Eeuo pipefail
 

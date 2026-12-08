@@ -200,12 +200,25 @@ install_pocketclaude_server() {
     return 1
   fi
   info "Creating Python environment at $PC_HOME/venv"
-  python -m venv "$PC_HOME/venv" || { warn "Could not create venv."; return 1; }
-  "$PC_HOME/venv/bin/pip" install --quiet -r "$PC_HOME/server/requirements.txt" || {
-    warn "Could not install server dependencies."
-    warn "Try: pkg install rust binutils -y, then re-run this installer."
-    return 1
-  }
+  if ! python -m venv "$PC_HOME/venv"; then
+    warn "venv bootstrap failed; retrying without bundled pip"
+    rm -rf "${PC_HOME:?}/venv"
+    python -m venv --without-pip --system-site-packages "$PC_HOME/venv" \
+      || { warn "Could not create venv."; return 1; }
+  fi
+  if [ -x "$PC_HOME/venv/bin/pip" ]; then
+    "$PC_HOME/venv/bin/pip" install --quiet -r "$PC_HOME/server/requirements.txt" || {
+      warn "Could not install server dependencies."
+      warn "Try: pkg install rust binutils -y, then re-run this installer."
+      return 1
+    }
+  else
+    python -m pip install --quiet -r "$PC_HOME/server/requirements.txt" || {
+      warn "Could not install server dependencies."
+      warn "Try: pkg install rust binutils -y, then re-run this installer."
+      return 1
+    }
+  fi
   ok "PocketClaude server installed at $PC_HOME/server"
 }
 
