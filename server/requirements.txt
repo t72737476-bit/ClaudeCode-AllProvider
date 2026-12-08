@@ -1,4 +1,4 @@
-fastapi>=0.115,<0.126
+fastapi>=0.115,<0.119
 pydantic>=1.10,<2
 uvicorn>=0.30,<1
 httpx>=0.27,<1
