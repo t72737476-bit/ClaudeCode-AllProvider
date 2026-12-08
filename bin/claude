@@ -1,0 +1,120 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# PocketClaude launcher: first-run setup, local proxy server, then Claude Code.
+set -u
+
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+CORE_BIN="$PREFIX/bin/claude-core"
+HOME_DIR="${POCKETCLAUDE_HOME:-$HOME/.claude-proxy}"
+SERVER_DIR="$HOME_DIR/server"
+VENV_DIR="$HOME_DIR/venv"
+PYTHON="$VENV_DIR/bin/python"
+HEALTH_TIMEOUT=15
+
+if [ ! -x "$CORE_BIN" ]; then
+  if [ -x "$PREFIX/bin/claude.glibc" ] && [ ! -f "$PREFIX/bin/claude" ]; then
+    CORE_BIN="$PREFIX/bin/claude.glibc"
+  fi
+fi
+
+# Pass through version/update queries without touching the server.
+case "${1:-}" in
+  --version|-v|update|upgrade|install)
+    if [ -x "$CORE_BIN" ]; then exec "$CORE_BIN" "$@"; fi
+    ;;
+esac
+
+log()  { printf '  \033[36m[..]\033[0m \033[2m%s\033[0m\n' "$*"; }
+ok()   { printf '  \033[32m[OK]\033[0m %s\n' "$*"; }
+fail() { printf '  \033[31m[ERR]\033[0m %s\n' "$*" >&2; exit 1; }
+
+[ -x "$CORE_BIN" ] || fail "Claude Code payload missing. Re-run the PocketClaude installer."
+[ -n "${TERMUX_VERSION:-}" ] || log "Not running inside Termux — continuing anyway."
+
+# ---------- first-run setup ----------
+need_setup=0
+[ -x "$PYTHON" ] || need_setup=1
+[ -f "$SERVER_DIR/pocketclaude/main.py" ] || need_setup=1
+if [ "$need_setup" -eq 1 ]; then
+  log "First-run setup: installing PocketClaude server"
+  command -v python >/dev/null 2>&1 || {
+    fail "python is required. Run: pkg install python -y"
+  }
+  if [ ! -f "$SERVER_DIR/pocketclaude/main.py" ]; then
+    REPO="${POCKETCLAUDE_REPO:-t72737476-bit/ClaudeCode-AllProvider}"
+    BRANCH="${POCKETCLAUDE_BRANCH:-dev}"
+    TMP_TGZ="$HOME_DIR/repo.tgz"
+    mkdir -p "$HOME_DIR"
+    log "Downloading server code from $REPO ($BRANCH)"
+    curl -fsSL --retry 3 -o "$TMP_TGZ" "https://codeload.github.com/$REPO/tar.gz/$BRANCH" ||
+      fail "Could not download PocketClaude server code."
+    tar -xzf "$TMP_TGZ" -C "$HOME_DIR" --strip-components=1 \
+      "$(tar -tzf "$TMP_TGZ" | grep -E '/server/pocketclaude/main.py$' | head -1 | cut -d/ -f1)/server" ||
+      fail "Could not extract server code."
+    rm -f "$TMP_TGZ"
+  fi
+  log "Creating Python environment"
+  python -m venv "$VENV_DIR" || fail "Could not create venv."
+  "$VENV_DIR/bin/pip" install --quiet -r "$SERVER_DIR/requirements.txt" ||
+    fail "Could not install server dependencies."
+  ok "Server installed"
+fi
+
+# ---------- start proxy server (single instance, self-healing) ----------
+PORT=$(PYTHONPATH="$SERVER_DIR" POCKETCLAUDE_HOME="$HOME_DIR" "$PYTHON" -c "from pocketclaude.config import load_config; print(load_config().get('port', 8082))" 2>/dev/null || echo 8082)
+BASE_URL="http://127.0.0.1:$PORT"
+
+server_healthy() {
+  "$PYTHON" - "$BASE_URL" <<'PYEOF' 2>/dev/null
+import sys, urllib.request
+try:
+    with urllib.request.urlopen(sys.argv[1] + "/healthz", timeout=2) as r:
+        sys.exit(0 if r.status == 200 else 1)
+except Exception:
+    sys.exit(1)
+PYEOF
+}
+
+if server_healthy; then
+  ok "PocketClaude server already running on $BASE_URL"
+else
+  if [ -f "$HOME_DIR/server.pid" ]; then
+    OLD_PID=$(cat "$HOME_DIR/server.pid" 2>/dev/null || true)
+    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+      :
+    else
+      rm -f "$HOME_DIR/server.pid"
+    fi
+  fi
+  log "Starting PocketClaude server on $BASE_URL"
+  if command -v termux-wake-lock >/dev/null 2>&1; then
+    termux-wake-lock 2>/dev/null || true
+  fi
+  ( cd "$SERVER_DIR" && POCKETCLAUDE_HOME="$HOME_DIR" nohup "$PYTHON" -m pocketclaude >> "$HOME_DIR/server.log" 2>&1 & echo $! > "$HOME_DIR/server.pid" )
+  waited=0
+  while ! server_healthy; do
+    waited=$((waited + 1))
+    if [ "$waited" -ge "$HEALTH_TIMEOUT" ]; then
+      fail "Server did not become healthy. Check $HOME_DIR/server.log"
+    fi
+    sleep 1
+  done
+  ok "PocketClaude server is up"
+fi
+
+# ---------- point Claude Code at the local proxy ----------
+export ANTHROPIC_BASE_URL="$BASE_URL"
+export CLAUDE_CODE_PROXY_RESOLVES_HOSTS=1
+PROXY_TOKEN=$(PYTHONPATH="$SERVER_DIR" POCKETCLAUDE_HOME="$HOME_DIR" "$PYTHON" -c "
+from pocketclaude.config import load_config
+from pocketclaude.secrets import decrypt
+print(decrypt(load_config().get('proxy_auth_token', '')))" 2>/dev/null || true)
+if [ -n "$PROXY_TOKEN" ]; then
+  export ANTHROPIC_AUTH_TOKEN="$PROXY_TOKEN"
+fi
+
+log "Admin UI: $BASE_URL/admin"
+if [ "${POCKETCLAUDE_OPEN_ADMIN:-0}" = "1" ] && command -v termux-open-url >/dev/null 2>&1; then
+  termux-open-url "$BASE_URL/admin" 2>/dev/null || true
+fi
+
+exec "$CORE_BIN" "$@"

@@ -41,6 +41,9 @@ jobs:
         glibc
         glibc-runner
         tar
+        python
+        python-pip
+        python-ensurepip-wheels
       commands: |
         set -Eeuo pipefail
 
@@ -68,8 +71,13 @@ jobs:
         FIXTURE
         chmod 0755 "$payload/claude"
         printf 'fixture payload\n' >"$payload/claude.glibc"
+        cat >"$payload/claude-termux-update" <<'FIXTURE'
+        #!/usr/bin/env sh
+        echo "claude-termux-update fixture"
+        FIXTURE
+        chmod 0755 "$payload/claude-termux-update"
 
-        tar -czf "$archive" -C "$payload" claude claude.glibc
+        tar -czf "$archive" -C "$payload" claude claude.glibc claude-termux-update
         (
           cd "$(dirname "$archive")"
           sha256sum "$(basename "$archive")" >"$(basename "$archive").sha256"
@@ -77,9 +85,19 @@ jobs:
 
         CLAUDE_TERMUX_URL="file://$archive" \
         CLAUDE_TERMUX_CHECKSUM_URL="file://$archive.sha256" \
+        POCKETCLAUDE_REPO="${{ github.event.pull_request.head.repo.full_name || github.repository }}" \
+        POCKETCLAUDE_BRANCH="${{ github.event.pull_request.head.ref || github.ref_name }}" \
           bash ./install.sh
 
         test -x "$PREFIX/bin/claude"
+        test -x "$PREFIX/bin/claude-core"
         test -x "$PREFIX/bin/claude.glibc"
         "$PREFIX/bin/claude" --version | grep -qx "2.1.202 (Claude Code fixture)"
-        "$PREFIX/bin/claude" --help | grep -q "claude fixture help"
+        if ! "$PREFIX/bin/claude" --help | grep -q "claude fixture help"; then
+          echo "=== server.log ==="
+          cat "$HOME/.claude-proxy/server.log" || true
+          exit 1
+        fi
+        "$PREFIX/bin/claude-core" --version | grep -qx "2.1.202 (Claude Code fixture)"
+        test -f "$HOME/.claude-proxy/server/pocketclaude/main.py"
+        test -x "$HOME/.claude-proxy/venv/bin/python"
