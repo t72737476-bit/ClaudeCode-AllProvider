@@ -80,6 +80,15 @@ async def logos(name: str):
     return JSONResponse(status_code=404, content={"detail": "not found"})
 
 
+@app.get("/{path:path}")
+async def web_static(path: str):
+    base = web_dist().resolve()
+    candidate = (base / path).resolve()
+    if candidate.is_file() and str(candidate).startswith(str(base)):
+        return FileResponse(candidate)
+    return JSONResponse(status_code=404, content={"detail": "not found"})
+
+
 def acquire_lock() -> int:
     lock_path = config_dir() / "server.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
