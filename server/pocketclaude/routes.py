@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -22,13 +23,18 @@ router = APIRouter()
 async def list_models(request: Request) -> dict[str, Any]:
     await require_proxy_auth(request)
     cfg = load_config()
+    await _ensure_probed(cfg)
     catalog = catalog_for(cfg, state.health)
-    ready = {f"{pid}/{model}" for pid, models in catalog.items() for model in models}
+    ready_pids = {
+        pid
+        for pid, pcfg in cfg.get("providers", {}).items()
+        if readiness(pcfg, (state.health or {}).get(pid))[0]
+    }
     data = []
     pinned = {(cfg.get("tiers") or {}).get(tier, "") for tier in ("fable", "opus", "sonnet", "haiku")}
     pinned.add(cfg.get("model_default", ""))
     for model in sorted(pinned - {""}):
-        if model in ready:
+        if "/" in model and model.split("/", 1)[0] in ready_pids:
             data.append({"type": "model", "id": model, "display_name": model})
     for pid, models in catalog.items():
         for model in models:
@@ -36,6 +42,19 @@ async def list_models(request: Request) -> dict[str, Any]:
     seen: set[str] = set()
     unique = [m for m in data if not (m["id"] in seen or seen.add(m["id"]))]
     return {"data": unique, "has_more": False, "object": "list"}
+
+
+async def _ensure_probed(cfg: dict[str, Any]) -> None:
+    """First model-list request may race the background probe; bound the wait."""
+    probeable = any(
+        pcfg.get("enabled", True) and (pcfg.get("kind") == "local" or pcfg.get("keys"))
+        for pcfg in cfg.get("providers", {}).values()
+    )
+    if probeable and not state.health:
+        try:
+            await asyncio.wait_for(state.probe_all(), timeout=6)
+        except (asyncio.TimeoutError, Exception):  # noqa: BLE001 — never fail the listing
+            pass
 
 
 @router.post("/v1/messages/count_tokens")
