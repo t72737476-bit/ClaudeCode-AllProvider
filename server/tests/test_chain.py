@@ -27,6 +27,18 @@ def test_resolve_tier_maps_by_name():
     assert resolve_tier({"model": "deepseek/deepseek-chat"}, cfg) == "deepseek/deepseek-chat"
 
 
+def test_resolve_tier_strips_gateway_alias():
+    cfg = _cfg()
+    assert (
+        resolve_tier({"model": "claude-pc/open_router/deepseek-r1:free"}, cfg)
+        == "open_router/deepseek-r1:free"
+    )
+    assert (
+        resolve_tier({"model": "claude-pc/deepseek/deepseek-chat"}, cfg)
+        == "deepseek/deepseek-chat"
+    )
+
+
 def test_chain_skips_provider_without_key():
     chain = build_chain(_cfg(), "deepseek/deepseek-chat", {})
     ids = [(e.provider_id, e.skipped) for e in chain]

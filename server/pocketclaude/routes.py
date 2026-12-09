@@ -12,6 +12,7 @@ from .auth import require_proxy_auth
 from .config import load_config
 from .providers import catalog_for, readiness
 from .runner import open_stream, run_non_stream
+from .upstream import gateway_alias
 from .state import state
 from .translate import estimate_tokens
 from .usage import usage
@@ -35,10 +36,10 @@ async def list_models(request: Request) -> dict[str, Any]:
     pinned.add(cfg.get("model_default", ""))
     for model in sorted(pinned - {""}):
         if "/" in model and model.split("/", 1)[0] in ready_pids:
-            data.append({"type": "model", "id": model, "display_name": model})
+            data.append({"type": "model", "id": gateway_alias(model), "display_name": model})
     for pid, models in catalog.items():
         for model in models:
-            data.append({"type": "model", "id": f"{pid}/{model}", "display_name": f"{pid}/{model}"})
+            data.append({"type": "model", "id": gateway_alias(f"{pid}/{model}"), "display_name": f"{pid}/{model}"})
     seen: set[str] = set()
     unique = [m for m in data if not (m["id"] in seen or seen.add(m["id"]))]
     return {"data": unique, "has_more": False, "object": "list"}

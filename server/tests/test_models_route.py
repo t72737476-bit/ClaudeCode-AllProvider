@@ -37,9 +37,10 @@ def test_pinned_default_model_listed_even_if_absent_from_discovery(monkeypatch):
     resp = client.get("/v1/models")
 
     assert resp.status_code == 200
-    ids = [m["id"] for m in resp.json()["data"]]
-    assert "xkiro/qwen/qwen3.7-flash:free" in ids
-    assert "xkiro/claude-opus-4-5" in ids
+    entries = {m["id"]: m["display_name"] for m in resp.json()["data"]}
+    assert "claude-pc/xkiro/qwen/qwen3.7-flash:free" in entries
+    assert entries["claude-pc/xkiro/qwen/qwen3.7-flash:free"] == "xkiro/qwen/qwen3.7-flash:free"
+    assert "claude-pc/xkiro/claude-opus-4-5" in entries
 
 
 def test_disabled_and_keyless_providers_hidden_from_models(monkeypatch):
@@ -71,7 +72,7 @@ def test_disabled_and_keyless_providers_hidden_from_models(monkeypatch):
     resp = client.get("/v1/models")
 
     ids = [m["id"] for m in resp.json()["data"]]
-    assert ids == ["xkiro/qwen/qwen3.7-flash:free"]
+    assert ids == ["claude-pc/xkiro/qwen/qwen3.7-flash:free"]
 
 
 def test_tier_model_listed_when_provider_ready(monkeypatch):
@@ -92,4 +93,4 @@ def test_tier_model_listed_when_provider_ready(monkeypatch):
     resp = client.get("/v1/models")
 
     ids = [m["id"] for m in resp.json()["data"]]
-    assert "xkiro/qwen/qwen3.7-flash:free" in ids
+    assert "claude-pc/xkiro/qwen/qwen3.7-flash:free" in ids
