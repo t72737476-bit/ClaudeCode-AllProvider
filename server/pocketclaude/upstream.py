@@ -63,15 +63,33 @@ class AttemptResult:
     output_tokens: int = 0
 
 
+GATEWAY_PREFIX = "claude-pc/"
+
+
+def strip_gateway_prefix(model: str) -> str:
+    """Claude Code's /model picker only surfaces ids starting with claude/anthropic,
+    so gateway models are aliased as claude-pc/<provider>/<model>."""
+    if model.startswith(GATEWAY_PREFIX):
+        return model[len(GATEWAY_PREFIX):]
+    return model
+
+
+def gateway_alias(model: str) -> str:
+    return GATEWAY_PREFIX + model if model else model
+
+
 def resolve_tier(body: dict[str, Any], cfg: dict[str, Any]) -> str:
     requested = str(body.get("model") or "")
+    stripped = strip_gateway_prefix(requested)
+    if stripped != requested and "/" in stripped:
+        return stripped
     tiers = cfg.get("tiers") or {}
-    lowered = requested.lower()
+    lowered = stripped.lower()
     for tier in ("fable", "opus", "sonnet", "haiku"):
         if tier in lowered and tiers.get(tier):
             return tiers[tier]
-    if "/" in requested:
-        return requested
+    if "/" in stripped:
+        return stripped
     return cfg.get("model_default") or ""
 
 
