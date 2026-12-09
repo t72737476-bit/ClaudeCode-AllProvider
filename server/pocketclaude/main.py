@@ -9,7 +9,7 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import __version__
@@ -48,6 +48,16 @@ def create_app() -> FastAPI:
 app = create_app()
 
 
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/v1/") or response.status_code >= 400:
+        print(f"[proxy] {request.method} {path}{request.url.query and '?' + request.url.query} -> {response.status_code}",
+              flush=True)
+    return response
+
+
 @app.get("/healthz")
 async def healthz_root():
     cfg = load_config()
@@ -56,6 +66,7 @@ async def healthz_root():
 
 
 @app.get("/admin/{path:path}")
+@app.head("/admin/{path:path}")
 async def admin_spa(path: str):
     base = web_dist()
     candidate = (base / path).resolve()
@@ -68,6 +79,7 @@ async def admin_spa(path: str):
 
 
 @app.get("/admin")
+@app.head("/admin")
 async def admin_index():
     return await admin_spa("")
 
@@ -85,7 +97,15 @@ async def api_hello():
     return JSONResponse(content={})
 
 
-@app.get("/{path:path}")
+@app.api_route("/", methods=["GET", "HEAD"])
+async def root():
+    index = web_dist() / "index.html"
+    if index.is_file():
+        return FileResponse(index)
+    return JSONResponse(content={"status": "ok", "service": "pocketclaude", "version": __version__})
+
+
+@app.api_route("/{path:path}", methods=["GET", "HEAD"])
 async def web_static(path: str):
     base = web_dist().resolve()
     candidate = (base / path).resolve()
@@ -97,6 +117,13 @@ async def web_static(path: str):
 @app.api_route("/{path:path}", methods=["POST", "PUT", "PATCH", "DELETE"])
 async def web_static_write(path: str):
     return JSONResponse(status_code=404, content={"detail": "not found"})
+
+
+@app.api_route("/{path:path}", methods=["OPTIONS"])
+async def web_static_options(path: str):
+    from fastapi import Response
+
+    return Response(status_code=204)
 
 
 def acquire_lock() -> int:

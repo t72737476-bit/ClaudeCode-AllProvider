@@ -21,11 +21,72 @@ case "${1:-}" in
   --version|-v|update|upgrade|install)
     if [ -x "$CORE_BIN" ]; then exec "$CORE_BIN" "$@"; fi
     ;;
+  diagnose)
+    BASE_URL="http://127.0.0.1:${POCKETCLAUDE_PORT:-8082}"
+    diagnose
+    exit 0
+    ;;
 esac
 
 log()  { printf '  \033[36m[..]\033[0m \033[2m%s\033[0m\n' "$*"; }
 ok()   { printf '  \033[32m[OK]\033[0m %s\n' "$*"; }
 fail() { printf '  \033[31m[ERR]\033[0m %s\n' "$*" >&2; exit 1; }
+
+diagnose() {
+  echo "== PocketClaude diagnose =="
+  echo "ANTHROPIC_BASE_URL=${ANTHROPIC_BASE_URL:-<unset>}"
+  for v in HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; do
+    eval "val=\${$v:-}"
+    [ -n "$val" ] && echo "WARNING: $v is set -> $val (loopback requests may be intercepted)"
+  done
+  PYTHON="$HOME_DIR/venv/bin/python"
+  [ -x "$PYTHON" ] || PYTHON=python
+  PYTHONPATH="$SERVER_DIR" POCKETCLAUDE_HOME="$HOME_DIR" "$PYTHON" - "${BASE_URL:-http://127.0.0.1:8082}" <<'PYEOF'
+import json, sys, urllib.request, urllib.error
+base = sys.argv[1]
+
+def call(method, path, body=None):
+    req = urllib.request.Request(base + path, method=method)
+    req.add_header("Authorization", "Bearer pocketclaude")
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        req.add_header("Content-Type", "application/json")
+        req.add_header("anthropic-version", "2023-06-01")
+    try:
+        with urllib.request.urlopen(req, data=data, timeout=30) as r:
+            return r.status, r.read()[:220]
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()[:220]
+    except Exception as e:
+        return 0, str(e)[:220].encode()
+
+st, body = call("GET", "/healthz")
+print("healthz :", st, body.decode(errors="replace")[:160])
+st, body = call("GET", "/v1/models")
+print("models  :", st, body.decode(errors="replace")[:220])
+st, body = call("POST", "/v1/messages?beta=true",
+                {"model": "diagnostic", "max_tokens": 16, "stream": False,
+                 "messages": [{"role": "user", "content": "hi"}]})
+print("messages:", st, body.decode(errors="replace")[:220])
+PYEOF
+  echo "== installed claude binaries =="
+  command -v claude || echo "claude not on PATH"
+  ls -l "$PREFIX"/bin/claude "$PREFIX"/bin/claude-core "$PREFIX"/bin/claude.glibc 2>/dev/null
+  head -c 60 "$PREFIX/bin/claude" 2>/dev/null | tr -d '\0'; echo
+  echo "== settings.json env block =="
+  "$PYTHON" - <<'PYEOF' 2>/dev/null || true
+import json, os
+try:
+    data = json.load(open(os.path.expanduser("~/.claude/settings.json")))
+    print(json.dumps(data.get("env", {}), indent=2)[:400])
+except Exception as exc:
+    print("unreadable:", exc)
+PYEOF
+  echo "== server.log (last 8 lines) =="
+  tail -8 "$HOME_DIR/server.log" 2>/dev/null || echo "(no log yet)"
+  echo "== end diagnose =="
+}
 
 [ -x "$CORE_BIN" ] || fail "Claude Code payload missing. Re-run the PocketClaude installer."
 [ -n "${TERMUX_VERSION:-}" ] || log "Not running inside Termux — continuing anyway."
@@ -74,17 +135,22 @@ except Exception:
 PYEOF
 }
 
-if server_healthy; then
-  ok "PocketClaude server already running on $BASE_URL"
-else
-  if [ -f "$HOME_DIR/server.pid" ]; then
-    OLD_PID=$(cat "$HOME_DIR/server.pid" 2>/dev/null || true)
-    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
-      :
-    else
-      rm -f "$HOME_DIR/server.pid"
-    fi
-  fi
+server_version() {
+  "$PYTHON" - "$BASE_URL" <<'PYEOF' 2>/dev/null
+import json, sys, urllib.request
+try:
+    with urllib.request.urlopen(sys.argv[1] + "/healthz", timeout=2) as r:
+        print(json.load(r).get("version", ""))
+except Exception:
+    pass
+PYEOF
+}
+
+local_version() {
+  PYTHONPATH="$SERVER_DIR" POCKETCLAUDE_HOME="$HOME_DIR" "$PYTHON" -c "from pocketclaude import __version__; print(__version__)" 2>/dev/null || true
+}
+
+start_server() {
   log "Starting PocketClaude server on $BASE_URL"
   if command -v termux-wake-lock >/dev/null 2>&1; then
     termux-wake-lock 2>/dev/null || true
@@ -99,11 +165,66 @@ else
     sleep 1
   done
   ok "PocketClaude server is up"
+}
+
+RUNNING_VERSION=$(server_version)
+LOCAL_VERSION=$(local_version)
+if server_healthy && [ -n "$LOCAL_VERSION" ] && [ "$RUNNING_VERSION" != "$LOCAL_VERSION" ]; then
+  log "Upgrading server: ${RUNNING_VERSION:-unknown} -> $LOCAL_VERSION"
+  if [ -f "$HOME_DIR/server.pid" ]; then
+    OLD_PID=$(cat "$HOME_DIR/server.pid" 2>/dev/null || true)
+    [ -n "$OLD_PID" ] && kill "$OLD_PID" 2>/dev/null || true
+    rm -f "$HOME_DIR/server.pid"
+  fi
+  sleep 1
+fi
+
+if server_healthy; then
+  ok "PocketClaude server already running on $BASE_URL"
+else
+  start_server
 fi
 
 # ---------- point Claude Code at the local proxy ----------
 export ANTHROPIC_BASE_URL="$BASE_URL"
+# Disable the upstream launcher's embedded CONNECT-only DNS bridge: it sets
+# HTTP(S)_PROXY for the payload, and a plain HTTP POST to our gateway then
+# gets rejected by that bridge with an empty 405 before ever reaching us.
+export CLAUDE_TERMUX_NO_DNS_PROXY=1
+# Ensure the payload can still resolve provider hostnames without the bridge.
+if [ ! -r "${PREFIX}/etc/resolv.conf" ]; then
+  printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' > "${PREFIX}/etc/resolv.conf" 2>/dev/null || true
+fi
 export CLAUDE_CODE_PROXY_RESOLVES_HOSTS=1
+# Show PocketClaude models in Claude Code's /model picker.
+export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
+# Keep auxiliary traffic (fast-mode checks, WebFetch safety) away from Anthropic.
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+export DISABLE_TELEMETRY=1
+export DISABLE_ERROR_REPORTING=1
+# Keep the auto-updater from replacing this wrapper via claude-termux-update.
+export DISABLE_AUTOUPDATER=1
+
+# Map Claude Code's opus/sonnet/haiku tiers onto PocketClaude models.
+TIER_MAP=$(PYTHONPATH="$SERVER_DIR" POCKETCLAUDE_HOME="$HOME_DIR" "$PYTHON" - <<'PYEOF' 2>/dev/null
+from pocketclaude.config import load_config
+cfg = load_config()
+tiers = cfg.get("tiers") or {}
+default = cfg.get("model_default", "")
+for tier in ("opus", "sonnet", "haiku"):
+    print(tiers.get(tier) or default)
+PYEOF
+)
+OPUS_MODEL=$(printf '%s\n' "$TIER_MAP" | sed -n 1p)
+SONNET_MODEL=$(printf '%s\n' "$TIER_MAP" | sed -n 2p)
+HAIKU_MODEL=$(printf '%s\n' "$TIER_MAP" | sed -n 3p)
+if [ -n "$OPUS_MODEL" ]; then export ANTHROPIC_DEFAULT_OPUS_MODEL="$OPUS_MODEL"; fi
+if [ -n "$SONNET_MODEL" ]; then export ANTHROPIC_DEFAULT_SONNET_MODEL="$SONNET_MODEL"; fi
+if [ -n "$HAIKU_MODEL" ]; then
+  export ANTHROPIC_DEFAULT_HAIKU_MODEL="$HAIKU_MODEL"
+  export ANTHROPIC_SMALL_FAST_MODEL="$HAIKU_MODEL"
+fi
+
 PROXY_TOKEN=$(PYTHONPATH="$SERVER_DIR" POCKETCLAUDE_HOME="$HOME_DIR" "$PYTHON" -c "
 from pocketclaude.config import load_config
 from pocketclaude.secrets import decrypt
@@ -113,6 +234,56 @@ if [ -z "$PROXY_TOKEN" ]; then
 fi
 export ANTHROPIC_AUTH_TOKEN="$PROXY_TOKEN"
 
+# Write the gateway config into Claude Code's own settings so it applies even
+# when this wrapper is stale, replaced by the upstream updater, or bypassed.
+ANTHROPIC_BASE_URL="$BASE_URL" ANTHROPIC_AUTH_TOKEN="$PROXY_TOKEN" "$PYTHON" - <<'PYEOF' 2>/dev/null || true
+import json, os
+path = os.path.expanduser("~/.claude/settings.json")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+try:
+    with open(path) as f:
+        data = json.load(f)
+except Exception:
+    data = {}
+env = data.get("env") or {}
+env.update({
+    "ANTHROPIC_BASE_URL": os.environ["ANTHROPIC_BASE_URL"],
+    "ANTHROPIC_AUTH_TOKEN": os.environ["ANTHROPIC_AUTH_TOKEN"],
+    "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "DISABLE_AUTOUPDATER": "1",
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_ERROR_REPORTING": "1",
+    "NO_PROXY": "127.0.0.1,localhost",
+    "no_proxy": "127.0.0.1,localhost",
+})
+data["env"] = env
+with open(path, "w") as f:
+    json.dump(data, f, indent=2)
+PYEOF
+
+# Loopback traffic must never be routed through an HTTP(S) proxy; a leftover
+# proxy in the environment answers plain POSTs with an empty 405.
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy 2>/dev/null || true
+export NO_PROXY="127.0.0.1,localhost"
+export no_proxy="127.0.0.1,localhost"
+
+# Complete Claude Code onboarding so token auth is used without /login.
+"$PYTHON" - <<'PYEOF' 2>/dev/null || true
+import json, os
+path = os.path.expanduser("~/.claude.json")
+try:
+    with open(path) as f:
+        data = json.load(f)
+except Exception:
+    data = {}
+if not data.get("hasCompletedOnboarding"):
+    data["hasCompletedOnboarding"] = True
+    with open(path, "w") as f:
+        json.dump(data, f)
+PYEOF
+
+log "API endpoint: $BASE_URL (model discovery on)"
 log "Admin UI: $BASE_URL/admin"
 if [ "${POCKETCLAUDE_OPEN_ADMIN:-0}" = "1" ] && command -v termux-open-url >/dev/null 2>&1; then
   termux-open-url "$BASE_URL/admin" 2>/dev/null || true
