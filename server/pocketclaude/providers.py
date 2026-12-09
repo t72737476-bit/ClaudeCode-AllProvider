@@ -65,7 +65,7 @@ async def probe_provider(pcfg: dict[str, Any]) -> dict[str, Any]:
             headers = {}
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
-            resp = await client.get(f"{base}/models", headers=headers)
+            resp = await client.get(f"{base}/models", params={"limit": 1000}, headers=headers)
         result["latency_ms"] = int((time.time() - started) * 1000)
         if resp.status_code == 200:
             data = resp.json()
