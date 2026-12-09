@@ -119,6 +119,13 @@ async def web_static_write(path: str):
     return JSONResponse(status_code=404, content={"detail": "not found"})
 
 
+@app.api_route("/{path:path}", methods=["OPTIONS"])
+async def web_static_options(path: str):
+    from fastapi import Response
+
+    return Response(status_code=204)
+
+
 def acquire_lock() -> int:
     lock_path = config_dir() / "server.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
