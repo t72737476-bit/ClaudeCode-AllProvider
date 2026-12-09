@@ -70,6 +70,19 @@ st, body = call("POST", "/v1/messages?beta=true",
                  "messages": [{"role": "user", "content": "hi"}]})
 print("messages:", st, body.decode(errors="replace")[:220])
 PYEOF
+  echo "== installed claude binaries =="
+  command -v claude || echo "claude not on PATH"
+  ls -l "$PREFIX"/bin/claude "$PREFIX"/bin/claude-core "$PREFIX"/bin/claude.glibc 2>/dev/null
+  head -c 60 "$PREFIX/bin/claude" 2>/dev/null | tr -d '\0'; echo
+  echo "== settings.json env block =="
+  "$PYTHON" - <<'PYEOF' 2>/dev/null || true
+import json, os
+try:
+    data = json.load(open(os.path.expanduser("~/.claude/settings.json")))
+    print(json.dumps(data.get("env", {}), indent=2)[:400])
+except Exception as exc:
+    print("unreadable:", exc)
+PYEOF
   echo "== server.log (last 8 lines) =="
   tail -8 "$HOME_DIR/server.log" 2>/dev/null || echo "(no log yet)"
   echo "== end diagnose =="
@@ -220,6 +233,34 @@ if [ -z "$PROXY_TOKEN" ]; then
   PROXY_TOKEN="pocketclaude"
 fi
 export ANTHROPIC_AUTH_TOKEN="$PROXY_TOKEN"
+
+# Write the gateway config into Claude Code's own settings so it applies even
+# when this wrapper is stale, replaced by the upstream updater, or bypassed.
+ANTHROPIC_BASE_URL="$BASE_URL" ANTHROPIC_AUTH_TOKEN="$PROXY_TOKEN" "$PYTHON" - <<'PYEOF' 2>/dev/null || true
+import json, os
+path = os.path.expanduser("~/.claude/settings.json")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+try:
+    with open(path) as f:
+        data = json.load(f)
+except Exception:
+    data = {}
+env = data.get("env") or {}
+env.update({
+    "ANTHROPIC_BASE_URL": os.environ["ANTHROPIC_BASE_URL"],
+    "ANTHROPIC_AUTH_TOKEN": os.environ["ANTHROPIC_AUTH_TOKEN"],
+    "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "DISABLE_AUTOUPDATER": "1",
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_ERROR_REPORTING": "1",
+    "NO_PROXY": "127.0.0.1,localhost",
+    "no_proxy": "127.0.0.1,localhost",
+})
+data["env"] = env
+with open(path, "w") as f:
+    json.dump(data, f, indent=2)
+PYEOF
 
 # Loopback traffic must never be routed through an HTTP(S) proxy; a leftover
 # proxy in the environment answers plain POSTs with an empty 405.
